@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+
 import type { Message } from "@/lib/types";
+
 import { MessageItem } from "./message-item";
 
 export function MessageList({

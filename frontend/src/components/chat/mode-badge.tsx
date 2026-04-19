@@ -1,5 +1,5 @@
-import { cn } from "@/lib/utils";
 import type { ExecutionMode } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 interface ModeBadgeProps {
   mode: ExecutionMode | null;

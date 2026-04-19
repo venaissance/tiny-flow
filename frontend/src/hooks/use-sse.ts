@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useRef, useState } from "react";
+
 import type { SSEEventType } from "@/lib/types";
 
 type EventHandler = (data: unknown) => void;

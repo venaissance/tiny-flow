@@ -1,23 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowDown } from "lucide-react";
-import type { GroupImperativeHandle } from "react-resizable-panels";
-
-import { MessageItem } from "@/components/chat/message-item";
-import { InputBox, type InputBoxHandle } from "@/components/chat/input-box";
-import { ThreadSidebar } from "@/components/chat/thread-sidebar";
-import { ArtifactPanel } from "@/components/chat/artifact-panel";
-import { TodoCard } from "@/components/chat/todo-card";
-import { ModeBadge } from "@/components/chat/mode-badge";
-import {
-  ResizablePanelGroup,
-  ResizablePanel,
-  ResizableHandle,
-} from "@/components/ui/resizable";
-import { useChat, type AgentStep } from "@/hooks/use-chat";
-import { useThreads } from "@/hooks/use-threads";
-import { cn } from "@/lib/utils";
 import {
   Brain,
   Search,
@@ -26,6 +9,23 @@ import {
   XCircle,
   Loader2,
 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { GroupImperativeHandle } from "react-resizable-panels";
+
+import { ArtifactPanel } from "@/components/chat/artifact-panel";
+import { InputBox, type InputBoxHandle } from "@/components/chat/input-box";
+import { MessageItem } from "@/components/chat/message-item";
+import { ModeBadge } from "@/components/chat/mode-badge";
+import { ThreadSidebar } from "@/components/chat/thread-sidebar";
+import { TodoCard } from "@/components/chat/todo-card";
+import {
+  ResizablePanelGroup,
+  ResizablePanel,
+  ResizableHandle,
+} from "@/components/ui/resizable";
+import { useChat, type AgentStep } from "@/hooks/use-chat";
+import { useThreads } from "@/hooks/use-threads";
+import { cn } from "@/lib/utils";
 
 // ---------------------------------------------------------------------------
 // Step Timeline

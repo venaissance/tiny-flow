@@ -247,7 +247,7 @@ class TestMemoryEndpoint:
             Fact(id="f1", content="user likes Python", category="preference", confidence=0.9),
         ]
 
-        with patch("app.gateway.routers.threads.MemoryEngine", return_value=mock_engine):
+        with patch("core.memory.engine.get_memory_engine", return_value=mock_engine):
             resp = client.get("/api/memory")
 
         assert resp.status_code == 200
@@ -261,7 +261,7 @@ class TestMemoryEndpoint:
         mock_engine = MagicMock()
         mock_engine.get_facts.return_value = []
 
-        with patch("app.gateway.routers.threads.MemoryEngine", return_value=mock_engine):
+        with patch("core.memory.engine.get_memory_engine", return_value=mock_engine):
             resp = client.get("/api/memory")
 
         body = resp.json()

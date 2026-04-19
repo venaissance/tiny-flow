@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
+
 import { parseSSELines } from '@/hooks/use-chat'
 import type { SSEEventType } from '@/lib/types'
 

@@ -1,6 +1,7 @@
 import { CheckCircle2, XCircle, Loader2, ListTodo } from "lucide-react";
-import { cn } from "@/lib/utils";
+
 import type { TodoItem } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 interface TodoPanelProps {
   todos: TodoItem[];

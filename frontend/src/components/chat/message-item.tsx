@@ -1,10 +1,11 @@
 "use client";
 
+import { Bot, Loader2, Copy, Check, FileCode2, ExternalLink } from "lucide-react";
 import { useCallback, useState } from "react";
 import { Streamdown } from "streamdown";
-import { streamdownPlugins } from "@/core/streamdown";
-import { Bot, Loader2, Copy, Check, FileCode2, ExternalLink } from "lucide-react";
+
 import { ThinkingBlock } from "@/components/chat/thinking-block";
+import { streamdownPlugins } from "@/core/streamdown";
 import type { Message } from "@/lib/types";
 
 /**
@@ -12,7 +13,7 @@ import type { Message } from "@/lib/types";
  * Returns { thinking, answer } where answer is the content without thinking blocks.
  */
 function extractThinking(content: string): { thinking: string | null; answer: string } {
-  const match = content.match(/<thinking>([\s\S]*?)<\/thinking>/);
+  const match = /<thinking>([\s\S]*?)<\/thinking>/.exec(content);
   if (!match) return { thinking: null, answer: content };
   const thinking = match[1]?.trim() || null;
   const answer = content.replace(/<thinking>[\s\S]*?<\/thinking>/, "").trim();
@@ -112,8 +113,8 @@ function CopyButton({ text }: { text: string }) {
 
 function HtmlArtifactCard({ content, isStreaming }: { content: string; isStreaming: boolean }) {
   const titleMatch =
-    content.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.trim() ||
-    content.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1]?.replace(/<[^>]*>/g, "").trim();
+    (/<title[^>]*>([\s\S]*?)<\/title>/i.exec(content))?.[1]?.trim() ||
+    (/<h1[^>]*>([\s\S]*?)<\/h1>/i.exec(content))?.[1]?.replace(/<[^>]*>/g, "").trim();
   const title = isStreaming ? "正在生成网页..." : (titleMatch || "网页已生成");
 
   // Extract a readable preview: strip HTML tags, take last ~150 chars (most recent content)

@@ -1,6 +1,7 @@
 import { CheckCircle2, XCircle } from "lucide-react";
-import { cn } from "@/lib/utils";
+
 import type { TodoItem } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 interface TodoCardProps {
   todos: TodoItem[];

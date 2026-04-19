@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
 import { nanoid } from "nanoid";
+import { useCallback, useEffect, useRef, useState } from "react";
+
 import type { Message, ToolCallInfo, AgentStep, TodoItem, ExecutionMode, SSEEventType } from "@/lib/types";
 
 export type { AgentStep } from "@/lib/types";
@@ -127,7 +128,7 @@ export function useChat() {
   }, [isCurrent]);
 
   const send = useCallback(
-    async (content: string, threadId: string = "default") => {
+    async (content: string, threadId = "default") => {
       // Per-thread lock: only block same thread, not other threads
       const existingStream = streamsRef.current.get(threadId);
       if (existingStream?.running) return;

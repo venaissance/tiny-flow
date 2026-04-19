@@ -2,8 +2,9 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { Streamdown } from "streamdown";
-import { streamdownPlugins } from "@/core/streamdown";
+
 import { CodeEditor } from "@/components/chat/code-editor";
+import { streamdownPlugins } from "@/core/streamdown";
 import { cn } from "@/lib/utils";
 
 interface ArtifactPanelProps {
@@ -66,8 +67,8 @@ function extractHtml(content: string): { html: string | null; isHtml: boolean } 
   }
 
   // Case 2: Markdown code block containing HTML
-  const htmlBlockMatch = trimmed.match(/```(?:html|HTML)\s*\n([\s\S]*?)```/);
-  if (htmlBlockMatch && htmlBlockMatch[1]) {
+  const htmlBlockMatch = /```(?:html|HTML)\s*\n([\s\S]*?)```/.exec(trimmed);
+  if (htmlBlockMatch?.[1]) {
     const extracted = htmlBlockMatch[1].trim();
     // Only treat as HTML if it looks like a full document or substantial HTML
     if (

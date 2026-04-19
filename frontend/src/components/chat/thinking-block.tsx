@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
 import { Brain, ChevronRight, ChevronDown } from "lucide-react";
+import { useState } from "react";
+
 import { cn } from "@/lib/utils";
 
 interface ThinkingBlockProps {

@@ -1,6 +1,5 @@
 "use client";
 
-import { useMemo, useState } from "react";
 import {
   PlusIcon,
   Trash2Icon,
@@ -9,6 +8,8 @@ import {
   CheckIcon,
   XIcon,
 } from "lucide-react";
+import { useMemo, useState } from "react";
+
 import type { Thread } from "@/lib/types";
 
 // ---------------------------------------------------------------------------

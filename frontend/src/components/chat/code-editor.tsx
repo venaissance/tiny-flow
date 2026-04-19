@@ -1,6 +1,5 @@
 "use client";
 
-import { useMemo } from "react";
 import { css } from "@codemirror/lang-css";
 import { html } from "@codemirror/lang-html";
 import { javascript } from "@codemirror/lang-javascript";
@@ -11,6 +10,8 @@ import { languages } from "@codemirror/language-data";
 import { basicLightInit } from "@uiw/codemirror-theme-basic";
 import { monokaiInit } from "@uiw/codemirror-theme-monokai";
 import CodeMirror from "@uiw/react-codemirror";
+import { useMemo } from "react";
+
 import { cn } from "@/lib/utils";
 
 const darkTheme = monokaiInit({

@@ -1,5 +1,6 @@
 "use client";
 
+import { ArrowUp, Square } from "lucide-react";
 import {
   useState,
   useCallback,
@@ -10,7 +11,7 @@ import {
   type KeyboardEvent,
   type ChangeEvent,
 } from "react";
-import { ArrowUp, Square } from "lucide-react";
+
 import { cn } from "@/lib/utils";
 
 const CHAR_COUNT_THRESHOLD = 200;
