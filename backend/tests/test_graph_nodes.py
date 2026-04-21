@@ -20,16 +20,81 @@ from core.graph.nodes.plan import plan_node, _extract_user_query, _parse_plan
 
 
 class TestParsePlan:
-    def test_plain_json(self):
-        steps, parallel = _parse_plan('{"steps": ["a", "b"], "parallel": true}')
-        assert steps == ["a", "b"]
-        assert parallel is True
+    # ── DAG format (new) ──────────────────────────────────────────────
+    def test_dag_independent_steps(self):
+        steps = _parse_plan(
+            '{"steps": ['
+            '{"id":"s1","task":"a","deps":[]},'
+            '{"id":"s2","task":"b","deps":[]}]}'
+        )
+        assert len(steps) == 2
+        assert steps[0] == {"id": "s1", "task": "a", "deps": []}
+        assert steps[1] == {"id": "s2", "task": "b", "deps": []}
+
+    def test_dag_linear_chain(self):
+        steps = _parse_plan(
+            '{"steps": ['
+            '{"id":"s1","task":"research","deps":[]},'
+            '{"id":"s2","task":"based on {{s1}} write","deps":["s1"]}]}'
+        )
+        assert steps[1]["deps"] == ["s1"]
+        assert "{{s1}}" in steps[1]["task"]
+
+    def test_dag_diamond(self):
+        steps = _parse_plan(
+            '{"steps": ['
+            '{"id":"s1","task":"seed","deps":[]},'
+            '{"id":"s2","task":"branch A","deps":["s1"]},'
+            '{"id":"s3","task":"branch B","deps":["s1"]},'
+            '{"id":"s4","task":"merge","deps":["s2","s3"]}]}'
+        )
+        assert len(steps) == 4
+        assert set(steps[3]["deps"]) == {"s2", "s3"}
+
+    def test_dag_rejects_cycle(self):
+        with pytest.raises(ValueError, match="Cycle"):
+            _parse_plan(
+                '{"steps": ['
+                '{"id":"s1","task":"a","deps":["s2"]},'
+                '{"id":"s2","task":"b","deps":["s1"]}]}'
+            )
+
+    def test_dag_rejects_duplicate_ids(self):
+        with pytest.raises(ValueError, match="Duplicate"):
+            _parse_plan(
+                '{"steps": ['
+                '{"id":"s1","task":"a","deps":[]},'
+                '{"id":"s1","task":"b","deps":[]}]}'
+            )
+
+    def test_dag_rejects_unknown_dep(self):
+        with pytest.raises(ValueError, match="unknown id"):
+            _parse_plan(
+                '{"steps": ['
+                '{"id":"s1","task":"a","deps":["ghost"]}]}'
+            )
+
+    def test_dag_rejects_missing_task(self):
+        with pytest.raises(ValueError, match="missing task"):
+            _parse_plan('{"steps": [{"id":"s1","deps":[]}]}')
+
+    # ── Legacy format (backward compat) ───────────────────────────────
+    def test_legacy_parallel_lifts_to_independent_dag(self):
+        steps = _parse_plan('{"steps": ["a", "b"], "parallel": true}')
+        assert [s["task"] for s in steps] == ["a", "b"]
+        assert all(s["deps"] == [] for s in steps)
+        assert [s["id"] for s in steps] == ["s1", "s2"]
+
+    def test_legacy_sequential_lifts_to_linear_chain(self):
+        steps = _parse_plan('{"steps": ["x", "y", "z"], "parallel": false}')
+        assert steps[0]["deps"] == []
+        assert steps[1]["deps"] == ["s1"]
+        assert steps[2]["deps"] == ["s2"]
 
     def test_markdown_wrapped_json(self):
         text = '```json\n{"steps": ["x"], "parallel": false}\n```'
-        steps, parallel = _parse_plan(text)
-        assert steps == ["x"]
-        assert parallel is False
+        steps = _parse_plan(text)
+        assert steps[0]["task"] == "x"
 
     def test_empty_steps_raises(self):
         with pytest.raises(ValueError, match="Empty or invalid"):
@@ -38,6 +103,12 @@ class TestParsePlan:
     def test_non_list_steps_raises(self):
         with pytest.raises(ValueError, match="Empty or invalid"):
             _parse_plan('{"steps": "not a list", "parallel": false}')
+
+    def test_handles_nested_braces_in_json(self):
+        """The outermost-brace extractor must handle nested objects."""
+        text = '```\n{"steps": [{"id":"s1","task":"a","deps":[]}]}\n```'
+        steps = _parse_plan(text)
+        assert len(steps) == 1
 
 
 class TestExtractUserQuery:
@@ -55,18 +126,20 @@ class TestExtractUserQuery:
 
 class TestPlanNode:
     def test_normal_sequential_plan(self):
+        # Legacy format lifted to linear chain ⇒ has deps ⇒ no ultra upgrade
         llm = MockChatModel(['{"steps": ["step1", "step2"], "parallel": false}'])
         result = plan_node(make_state("do something", execution_mode="pro"), llm)
         assert len(result["todos"]) == 2
         assert result["todos"][0].content == "step1"
-        # Not parallel, so no mode upgrade
         assert "execution_mode" not in result
 
     def test_parallel_plan_upgrades_pro_to_ultra(self):
         llm = MockChatModel(['{"steps": ["a", "b"], "parallel": true}'])
         result = plan_node(make_state("parallel task", execution_mode="pro"), llm)
         assert result["execution_mode"] == "ultra"
-        assert result["metadata"]["subtasks"] == ["a", "b"]
+        subtasks = result["metadata"]["subtasks"]
+        assert [s["task"] for s in subtasks] == ["a", "b"]
+        assert all(s["deps"] == [] for s in subtasks)
 
     def test_parallel_single_step_no_upgrade(self):
         """parallel=true but only 1 step should NOT upgrade."""
@@ -83,7 +156,31 @@ class TestPlanNode:
     def test_ultra_mode_preserves_subtasks_metadata(self):
         llm = MockChatModel(['{"steps": ["x", "y"], "parallel": false}'])
         result = plan_node(make_state("task", execution_mode="ultra"), llm)
-        assert result["metadata"]["subtasks"] == ["x", "y"]
+        subtasks = result["metadata"]["subtasks"]
+        assert [s["task"] for s in subtasks] == ["x", "y"]
+
+    def test_dag_with_deps_exposes_subtasks_even_in_pro(self):
+        """DAG with deps must surface subtasks to dispatch, regardless of mode."""
+        llm = MockChatModel([
+            '{"steps":['
+            '{"id":"s1","task":"research","deps":[]},'
+            '{"id":"s2","task":"write based on {{s1}}","deps":["s1"]}]}'
+        ])
+        result = plan_node(make_state("chain", execution_mode="pro"), llm)
+        assert "execution_mode" not in result  # deps exist ⇒ stay pro
+        assert len(result["metadata"]["subtasks"]) == 2
+        assert result["metadata"]["subtasks"][1]["deps"] == ["s1"]
+
+    def test_dag_all_independent_upgrades_to_ultra(self):
+        llm = MockChatModel([
+            '{"steps":['
+            '{"id":"s1","task":"a","deps":[]},'
+            '{"id":"s2","task":"b","deps":[]},'
+            '{"id":"s3","task":"c","deps":[]}]}'
+        ])
+        result = plan_node(make_state("fanout", execution_mode="pro"), llm)
+        assert result["execution_mode"] == "ultra"
+        assert len(result["metadata"]["subtasks"]) == 3
 
 
 # ═══════════════════════════════════════════════════════════════════════════

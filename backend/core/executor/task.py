@@ -19,8 +19,11 @@ class SubagentStatus(str, Enum):
 class TaskSpec:
     """Specification for a task to be executed."""
     id: str = field(default_factory=lambda: f"task_{uuid.uuid4().hex[:8]}")
+    step_id: str | None = None
     type: Literal["subagent", "skill_subagent", "skill_inject"] = "subagent"
     description: str = ""
+    deps: list[str] = field(default_factory=list)
+    prior_results: dict[str, str] = field(default_factory=dict)
     agent_type: str | None = None
     skill_name: str | None = None
     skill_system_prompt: str | None = None
