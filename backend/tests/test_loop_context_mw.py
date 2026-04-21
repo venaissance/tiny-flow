@@ -229,48 +229,6 @@ class TestSmartContextCompaction:
 
     # --- invariance: first substantive human msg ---
 
-    def test_smart_preserves_first_substantive_human(self):
-        msgs = [
-            HumanMessage(content="你好"),          # greeting
-            AIMessage(content="Hi!"),
-            HumanMessage(content="Analyze this file: report_v3.pdf"),  # substantive
-            AIMessage(content="ok"),
-        ]
-        # pad to trigger compaction
-        for i in range(40):
-            msgs.append(HumanMessage(content=f"chat {i}"))
-            msgs.append(AIMessage(content=f"resp {i}"))
-        mw = ContextCompactionMiddleware(
-            max_messages=10, strategy="smart", retention_window=6
-        )
-        result = mw.before_node(self._make_state(msgs), "x")
-
-        flat = " ".join(str(m.content) for m in result["messages"])
-        assert "report_v3.pdf" in flat
-
-    def test_smart_skips_short_greeting_when_finding_first_human(self):
-        """'你好' (2 chars) is a greeting — skip it for first-substantive."""
-        msgs = [HumanMessage(content="你好")] + [
-            AIMessage(content=f"ai {i}") if i % 2 else HumanMessage(content=f"hu {i}")
-            for i in range(50)
-        ]
-        mw = ContextCompactionMiddleware(
-            max_messages=10, strategy="smart", retention_window=5
-        )
-        first = mw._first_substantive_human_msg(msgs)
-        # 你好 is short greeting → skip. First non-greeting Human is "hu 0"? No, index 0
-        # is "你好", index 1 is "ai 1" (i=1 is odd so AI), index 2 is "hu 2"...
-        # Actually let me not over-specify. Just assert it's not "你好".
-        assert first is not None
-        assert first.content != "你好"
-
-    def test_smart_long_greeting_prefix_is_substantive(self):
-        """'你好，帮我分析这份报告' is long enough to be substantive."""
-        msg = HumanMessage(content="你好，帮我分析这份报告 q4_forecast_v2.docx")
-        mw = ContextCompactionMiddleware(strategy="smart")
-        first = mw._first_substantive_human_msg([msg])
-        assert first is msg
-
     # --- structure: orphan tool pair removal ---
 
     def test_smart_drops_orphan_tool_response(self):

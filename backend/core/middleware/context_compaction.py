@@ -30,7 +30,7 @@ even lossy compression is recoverable in traces.
 from __future__ import annotations
 
 import logging
-from typing import Callable, Iterable, Optional
+from typing import Callable, Optional
 
 from langchain_core.messages import (
     AIMessage,
@@ -48,15 +48,6 @@ logger = logging.getLogger(__name__)
 # not via token-level buffering. This dict is kept as a no-op for backwards
 # compatibility with any external caller that still imports it.
 active_echo_filters: dict[str, str] = {}
-
-# Patterns treated as pure greetings; a HumanMessage that starts with one of
-# these AND is short is skipped when searching for the user's "first substantive
-# intent". Kept intentionally small and conservative.
-_DEFAULT_GREETING_PATTERNS: tuple[str, ...] = (
-    "你好", "hello", "hi", "嗨", "早", "good morning", "good afternoon", "hey",
-)
-_GREETING_MAX_LEN = 12  # a "你好，帮我..." at 20+ chars is NOT a pure greeting
-
 
 SummarizerFn = Callable[[str, list[BaseMessage]], str]
 
@@ -167,7 +158,6 @@ class ContextCompactionMiddleware(Middleware):
         retention_window: (smart only) Number of tail messages kept verbatim.
         summarizer: (smart only) Callable ``(prior_summary, compaction_zone) -> str``.
             If ``None``, a deterministic stub is used.
-        greeting_patterns: (smart only) Override the greeting-detection patterns.
     """
 
     def __init__(
@@ -177,7 +167,6 @@ class ContextCompactionMiddleware(Middleware):
         *,
         retention_window: int = 10,
         summarizer: Optional[SummarizerFn] = None,
-        greeting_patterns: tuple[str, ...] = _DEFAULT_GREETING_PATTERNS,
     ) -> None:
         if strategy not in {"truncate", "smart"}:
             raise ValueError(
@@ -187,7 +176,6 @@ class ContextCompactionMiddleware(Middleware):
         self.strategy = strategy
         self.retention_window = retention_window
         self.summarizer = summarizer
-        self.greeting_patterns = greeting_patterns
 
     # ------------------------------------------------------------------
     # Public hook
@@ -259,32 +247,23 @@ class ContextCompactionMiddleware(Middleware):
             original_len, len(compaction_zone), len(retention),
         )
 
-        # Step 2 — invariance: find the user's first substantive message
-        first_human = self._first_substantive_human_msg(messages)
-        if first_human:
-            logger.info(
-                "ContextCompaction[smart] Step 2 · Invariance: "
-                "preserving first substantive HumanMessage: %r",
-                str(first_human.content)[:80],
-            )
-
-        # Step 3 — structure: drop orphan tool_responses before summary
+        # Step 2 — structure: drop orphan tool_responses before summary
         retention_before = len(retention)
         retention = self._remove_orphan_tool_responses(retention, compaction_zone)
         orphans_dropped = retention_before - len(retention)
         if orphans_dropped:
             logger.info(
-                "ContextCompaction[smart] Step 3 · Structure: "
+                "ContextCompaction[smart] Step 2 · Structure: "
                 "dropped %d orphan tool_response(s)", orphans_dropped,
             )
 
-        # Step 4 — summarize the compaction zone
+        # Step 3 — summarize the compaction zone
         summarizer = self.summarizer or self._default_stub_summarizer
         metadata = dict(state.get("metadata") or {})
         prior_summary = str(metadata.get("context_summary") or "")
 
         logger.info(
-            "ContextCompaction[smart] Step 4 · Summarizing %d messages "
+            "ContextCompaction[smart] Step 3 · Summarizing %d messages "
             "(prior summary: %d chars)...",
             len(compaction_zone), len(prior_summary),
         )
@@ -300,23 +279,19 @@ class ContextCompactionMiddleware(Middleware):
             return self._apply_truncate(state, messages)
 
         logger.info(
-            "ContextCompaction[smart] Step 5 · Rolling summary: %d chars. "
+            "ContextCompaction[smart] Step 4 · Rolling summary: %d chars. "
             "Preview: %r",
             len(new_summary), new_summary[:150],
         )
 
-        # Step 5 — roll summary forward in metadata
+        # Step 4 — roll summary forward in metadata
         metadata["context_summary"] = new_summary
 
-        # Step 6 — assemble final message list (silent compaction)
+        # Step 5 — assemble final message list (silent compaction)
         # Summary lives ONLY in metadata. No synthetic messages injected.
         # Node functions (respond_node, think_respond_node) read it from
         # metadata and inject into system prompt. The chat UI never sees it.
-        retention_ids = {id(m) for m in retention}
-        new_messages: list[BaseMessage] = []
-        if first_human is not None and id(first_human) not in retention_ids:
-            new_messages.append(first_human)
-        new_messages.extend(retention)
+        new_messages: list[BaseMessage] = list(retention)
 
         state["messages"] = new_messages
         state["metadata"] = metadata
@@ -336,27 +311,6 @@ class ContextCompactionMiddleware(Middleware):
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
-
-    def _first_substantive_human_msg(
-        self, messages: Iterable[BaseMessage]
-    ) -> Optional[HumanMessage]:
-        """First HumanMessage whose content isn't a pure greeting.
-
-        A pure greeting is short text starting with one of the configured
-        greeting patterns. Longer messages starting with a greeting
-        (e.g. "你好，帮我分析...") are treated as substantive.
-        """
-        for msg in messages:
-            if not isinstance(msg, HumanMessage):
-                continue
-            content = str(msg.content or "").strip().lower()
-            is_greeting_prefix = any(
-                content.startswith(p.lower()) for p in self.greeting_patterns
-            )
-            if is_greeting_prefix and len(content) <= _GREETING_MAX_LEN:
-                continue
-            return msg
-        return None
 
     @staticmethod
     def _remove_orphan_tool_responses(
