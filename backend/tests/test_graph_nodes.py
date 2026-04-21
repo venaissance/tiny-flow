@@ -521,7 +521,10 @@ class TestExecuteNode:
         assert result["completed_tasks"][0].status == "completed"
         assert result["pending_tasks"] == []
 
-    def test_pro_leaves_remaining_tasks_pending(self):
+    def test_pro_dag_defers_tasks_until_deps_ready(self):
+        """Under DAG semantics, a task with unmet deps stays pending and the
+        ready layer runs first. Here s2 depends on s1, so cycle 1 runs s1
+        and leaves s2 in pending."""
         from core.executor.task import SubagentResult, SubagentStatus
 
         mock_sub_result = SubagentResult(
@@ -534,16 +537,19 @@ class TestExecuteNode:
         mock_runner.tool_call_log = []
 
         tasks = [
-            TaskSpec(id="t1", description="first", tools=["web_search"]),
-            TaskSpec(id="t2", description="second", tools=["web_search"]),
+            TaskSpec(id="t1", step_id="s1", description="first", tools=["web_search"]),
+            TaskSpec(
+                id="t2", step_id="s2", description="second based on {{s1}}",
+                deps=["s1"], tools=["web_search"],
+            ),
         ]
         state = make_state(execution_mode="pro", pending_tasks=tasks, iteration=0)
 
         with patch("core.graph.nodes.execute.SubagentRunner", return_value=mock_runner):
             result = execute_node(state, MockChatModel())
 
-        # Pro mode: only first task executed, second remains pending
         assert len(result["completed_tasks"]) == 1
+        assert result["completed_tasks"][0].step_id == "s1"
         assert len(result["pending_tasks"]) == 1
         assert result["pending_tasks"][0].id == "t2"
 

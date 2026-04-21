@@ -197,12 +197,17 @@ class TestExecuteNode:
         assert result["completed_tasks"][0].task_id == task.id
         assert result["completed_tasks"][0].status == "completed"
 
-    def test_pro_mode_executes_one_at_a_time(self):
-        """Pro mode should execute only the first task, leaving the rest pending."""
+    def test_pro_dag_runs_ready_batch_defers_unmet_deps(self):
+        """In DAG mode, ready tasks (deps satisfied) run this cycle; the rest stay pending.
+        Here s2 depends on s1 so only s1 runs the first cycle."""
         from core.graph.nodes.execute import execute_node
+        from core.executor.task import TaskSpec
 
-        t1 = self._make_task("task1")
-        t2 = self._make_task("task2")
+        t1 = TaskSpec(type="skill_inject", step_id="s1", description="task1")
+        t2 = TaskSpec(
+            type="skill_inject", step_id="s2",
+            description="task2 uses {{s1}}", deps=["s1"],
+        )
         state = make_state(
             pending_tasks=[t1, t2],
             completed_tasks=[],
@@ -213,6 +218,7 @@ class TestExecuteNode:
         result = execute_node(state, model)
 
         assert len(result["completed_tasks"]) == 1
+        assert result["completed_tasks"][0].step_id == "s1"
         assert len(result["pending_tasks"]) == 1
         assert result["pending_tasks"][0].id == t2.id
 

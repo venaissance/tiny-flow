@@ -36,6 +36,7 @@ class TaskResult:
     """Result of a completed task."""
     task_id: str
     status: Literal["completed", "failed", "timed_out"]
+    step_id: str | None = None
     output: str = ""
     error: str | None = None
     duration_seconds: float = 0.0

@@ -1,8 +1,20 @@
 # backend/core/graph/nodes/execute.py
-"""Execute node — runs one task per cycle (Pro) or all in parallel (Ultra)."""
+"""Execute node — runs one topological batch of ready tasks per invocation.
+
+A task is "ready" when all of its `deps` are already present in
+`completed_tasks` (keyed by step_id). Each ready task has its description
+rendered: `{{step_id}}` placeholders are replaced with the corresponding
+prior task's output before the subagent runs.
+
+Batches with >1 ready task run in parallel via the shared ExecutorPool;
+single-task batches run inline to keep Pro-mode per-TODO SSE cadence.
+Tasks not ready in this cycle stay in `pending_tasks` for the next
+graph iteration.
+"""
 from __future__ import annotations
 
 import logging
+import re
 import time
 from concurrent.futures import as_completed
 from typing import Any
@@ -14,6 +26,37 @@ from core.graph.state import GraphState
 
 logger = logging.getLogger(__name__)
 
+_PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}")
+
+
+def _render(task: TaskSpec, step_outputs: dict[str, str]) -> TaskSpec:
+    """Substitute {{step_id}} placeholders in description with prior outputs.
+
+    Returns a new TaskSpec; the original is left untouched so state-replay
+    during graph loops remains deterministic.
+    """
+    if not step_outputs or "{{" not in task.description:
+        return task
+
+    def _sub(match: re.Match) -> str:
+        key = match.group(1)
+        return step_outputs.get(key, match.group(0))
+
+    rendered = _PLACEHOLDER_RE.sub(_sub, task.description)
+    return TaskSpec(
+        id=task.id,
+        step_id=task.step_id,
+        type=task.type,
+        description=rendered,
+        deps=list(task.deps),
+        prior_results={k: step_outputs[k] for k in task.deps if k in step_outputs},
+        agent_type=task.agent_type,
+        skill_name=task.skill_name,
+        skill_system_prompt=task.skill_system_prompt,
+        tools=task.tools,
+        timeout=task.timeout,
+    )
+
 
 def _run_single_task(task: TaskSpec, model: Any) -> tuple[TaskResult, list[dict]]:
     """Execute a single task. Returns (TaskResult, tool_call_log)."""
@@ -21,7 +64,8 @@ def _run_single_task(task: TaskSpec, model: Any) -> tuple[TaskResult, list[dict]
 
     if task.type == "skill_inject":
         return TaskResult(
-            task_id=task.id, status="completed", output=task.description,
+            task_id=task.id, step_id=task.step_id,
+            status="completed", output=task.description,
         ), []
 
     runner = SubagentRunner(
@@ -43,6 +87,7 @@ def _run_single_task(task: TaskSpec, model: Any) -> tuple[TaskResult, list[dict]
     duration = time.time() - start
     return TaskResult(
         task_id=task.id,
+        step_id=task.step_id,
         status=sub_result.status.value,
         output=sub_result.output,
         error=sub_result.error,
@@ -51,34 +96,77 @@ def _run_single_task(task: TaskSpec, model: Any) -> tuple[TaskResult, list[dict]
     ), tool_calls
 
 
-def execute_node(state: GraphState, model: Any) -> dict:
-    """Execute tasks.
+def _ready_split(
+    pending: list[TaskSpec], completed_step_ids: set[str]
+) -> tuple[list[TaskSpec], list[TaskSpec]]:
+    """Split pending tasks into (ready, not_ready) based on dep satisfaction."""
+    ready: list[TaskSpec] = []
+    not_ready: list[TaskSpec] = []
+    for t in pending:
+        if not t.deps or set(t.deps) <= completed_step_ids:
+            ready.append(t)
+        else:
+            not_ready.append(t)
+    return ready, not_ready
 
-    Pro mode: ONE task per invocation (enables per-TODO SSE updates via graph loop).
-    Ultra mode: ALL tasks in parallel via ThreadPool.
+
+def execute_node(state: GraphState, model: Any) -> dict:
+    """Execute one ready batch.
+
+    - Pro mode (no deps, single task): one task → runs → next cycle sees empty pending.
+    - Pro mode with DAG deps: each cycle runs the tasks whose deps are satisfied,
+      leaving unmet ones for later cycles. Downstream descriptions receive
+      upstream outputs via {{step_id}} substitution.
+    - Ultra mode: planner guarantees all deps empty ⇒ first batch is everyone,
+      same parallel fan-out as before.
     """
     tasks = state.get("pending_tasks", [])
     if not tasks:
         return {"pending_tasks": [], "iteration": state.get("iteration", 0) + 1}
 
-    mode = state.get("execution_mode", "pro")
+    completed: list[TaskResult] = state.get("completed_tasks", [])
+    step_outputs: dict[str, str] = {
+        r.step_id: r.output
+        for r in completed
+        if r.step_id and r.status == "completed" and r.output
+    }
+
+    ready, not_ready = _ready_split(tasks, set(step_outputs.keys()))
+    if not ready:
+        logger.warning(
+            "execute_node: %d pending tasks but none ready — possible unsatisfied deps",
+            len(tasks),
+        )
+        return {
+            "pending_tasks": [],
+            "iteration": state.get("iteration", 0) + 1,
+        }
+
     todos = list(state.get("todos", []))
     pending_todos = [t for t in todos if t.status == "pending"]
+
+    # Render placeholders using prior outputs
+    rendered = [_render(t, step_outputs) for t in ready]
+
+    mode = state.get("execution_mode", "pro")
     all_results: list[TaskResult] = []
     all_tool_calls: list[dict] = []
 
-    if mode == "ultra" and len(tasks) > 1:
-        # ── Ultra: all tasks in parallel via ExecutorPool ──
-        for t in pending_todos:
+    if len(rendered) > 1:
+        # Parallel batch (covers Ultra and Pro-DAG multi-ready layers)
+        for t in pending_todos[: len(rendered)]:
             t.status = "in_progress"
 
         pool = get_executor_pool()
-        logger.info(f"Ultra mode: executing {len(tasks)} tasks in parallel")
+        logger.info(
+            "execute_node[%s]: running batch of %d ready task(s) in parallel",
+            mode, len(rendered),
+        )
         futures = {
             pool.submit_scheduled(
                 _run_single_task, task.timeout or 300, task, model,
             ): (task, i)
-            for i, task in enumerate(tasks)
+            for i, task in enumerate(rendered)
         }
         for future in as_completed(futures):
             task, idx = futures[future]
@@ -87,45 +175,51 @@ def execute_node(state: GraphState, model: Any) -> dict:
                 all_results.append(result)
                 all_tool_calls.extend(tool_calls)
                 if idx < len(pending_todos):
-                    pending_todos[idx].status = "completed" if result.status == "completed" else "failed"
+                    pending_todos[idx].status = (
+                        "completed" if result.status == "completed" else "failed"
+                    )
             except TimeoutError:
-                logger.warning(f"Task {task.id} timed out after {task.timeout}s")
-                all_results.append(TaskResult(task_id=task.id, status="timed_out", error=f"Timed out after {task.timeout}s"))
+                logger.warning("Task %s timed out after %ss", task.id, task.timeout)
+                all_results.append(TaskResult(
+                    task_id=task.id, step_id=task.step_id,
+                    status="timed_out", error=f"Timed out after {task.timeout}s",
+                ))
                 if idx < len(pending_todos):
                     pending_todos[idx].status = "failed"
             except Exception as e:
-                logger.exception(f"Task {task.id} failed: {e}")
-                all_results.append(TaskResult(task_id=task.id, status="failed", error=str(e)))
+                logger.exception("Task %s failed: %s", task.id, e)
+                all_results.append(TaskResult(
+                    task_id=task.id, step_id=task.step_id,
+                    status="failed", error=str(e),
+                ))
                 if idx < len(pending_todos):
                     pending_todos[idx].status = "failed"
-
-        remaining_tasks: list[TaskSpec] = []
     else:
-        # ── Pro: execute FIRST task only, leave rest pending ──
-        first_task = tasks[0]
-        remaining_tasks = tasks[1:]
-
-        # Mark first pending TODO as in_progress
+        # Single-task batch (Pro per-TODO streaming preserved)
+        task = rendered[0]
         if pending_todos:
             pending_todos[0].status = "in_progress"
 
-        result, tool_calls = _run_single_task(first_task, model)
+        result, tool_calls = _run_single_task(task, model)
         all_results.append(result)
         all_tool_calls.extend(tool_calls)
 
-        # Mark first pending TODO as completed/failed
         if pending_todos:
-            pending_todos[0].status = "completed" if result.status == "completed" else "failed"
+            pending_todos[0].status = (
+                "completed" if result.status == "completed" else "failed"
+            )
 
-        # For single-task skills (no tools), mark ALL remaining pending TODOs as completed
-        if not remaining_tasks and result.status == "completed":
+        # Single-task skill case: no further pending_tasks AND no DAG remainder
+        # ⇒ mark all remaining TODOs completed. Preserves the legacy behavior
+        # where a self-contained skill (e.g. pulse) satisfies every TODO in one shot.
+        if not not_ready and result.status == "completed":
             for t in todos:
                 if t.status == "pending":
                     t.status = "completed"
 
     return {
-        "pending_tasks": remaining_tasks,
-        "completed_tasks": state.get("completed_tasks", []) + all_results,
+        "pending_tasks": not_ready,
+        "completed_tasks": list(completed) + all_results,
         "iteration": state.get("iteration", 0) + 1,
         "last_tool_calls": all_tool_calls,
         "todos": todos,
