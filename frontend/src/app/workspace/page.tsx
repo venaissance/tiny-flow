@@ -16,6 +16,7 @@ import { ArtifactPanel } from "@/components/chat/artifact-panel";
 import { InputBox, type InputBoxHandle } from "@/components/chat/input-box";
 import { MessageItem } from "@/components/chat/message-item";
 import { ModeBadge } from "@/components/chat/mode-badge";
+import { SelfEvolutionToaster } from "@/components/chat/self-evolution-toaster";
 import { ThreadSidebar } from "@/components/chat/thread-sidebar";
 import { TodoCard } from "@/components/chat/todo-card";
 import {
@@ -105,6 +106,8 @@ export default function WorkspacePage() {
     messages, isStreaming, steps, send, clearMessages, switchToThread, disconnect,
     todos, executionMode, userMemory, threadSummary,
     deleteMemoryFact, updateMemoryFact, clearMemory,
+    reviewNotices, pendingSkillCount,
+    dismissReviewNotice, clearPendingSkillCount,
   } = useChat();
   const {
     threads,
@@ -482,6 +485,11 @@ export default function WorkspacePage() {
           </div>
         </ResizablePanel>
       </ResizablePanelGroup>
+      <SelfEvolutionToaster
+        notices={reviewNotices}
+        pendingSkillCount={pendingSkillCount}
+        onDismiss={dismissReviewNotice}
+      />
     </div>
   );
 }

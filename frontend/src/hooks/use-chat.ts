@@ -3,7 +3,15 @@
 import { nanoid } from "nanoid";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { Message, ToolCallInfo, AgentStep, TodoItem, ExecutionMode, SSEEventType } from "@/lib/types";
+import type {
+  AgentStep,
+  ExecutionMode,
+  Message,
+  ReviewNotice,
+  SSEEventType,
+  ToolCallInfo,
+  TodoItem,
+} from "@/lib/types";
 
 export type { AgentStep } from "@/lib/types";
 
@@ -65,6 +73,12 @@ export function useChat() {
   }>>([]);
   // Per-thread rolling conversation summary (from AsyncCompactor).
   const [threadSummary, setThreadSummary] = useState<string>("");
+  // Toast queue for background-review notifications. The latest entry
+  // shows in the workspace toaster; consumers can dismiss explicitly.
+  const [reviewNotices, setReviewNotices] = useState<ReviewNotice[]>([]);
+  // Counter incremented every time the agent proposes a new pending
+  // skill. The pending-skills page consumes this to refresh its list.
+  const [pendingSkillCount, setPendingSkillCount] = useState<number>(0);
   const activeThreadRef = useRef<string>("default");
 
   // Fetch durable user memory on mount so the sidebar shows facts even
@@ -282,6 +296,37 @@ export function useChat() {
             }
             break;
           }
+          case "review_complete": {
+            const memoriesAdded = (raw.memories_added ?? 0) as number;
+            const skillsProposed = (raw.skills_proposed ?? 0) as number;
+            // Don't surface empty reviews — they happen on most turns
+            // and would clutter the UI.
+            if (memoriesAdded > 0 || skillsProposed > 0) {
+              const passesRun = (raw.passes_run ?? []) as string[];
+              setReviewNotices((prev) => [
+                ...prev,
+                {
+                  id: nanoid(),
+                  memoriesAdded,
+                  skillsProposed,
+                  passesRun,
+                  receivedAt: Date.now(),
+                },
+              ]);
+            }
+            // A real memory write means the sidebar list is stale.
+            if (memoriesAdded > 0) {
+              refetchMemory().catch(() => {});
+            }
+            break;
+          }
+          case "skill_pending": {
+            const count = (raw.count ?? 0) as number;
+            if (count > 0) {
+              setPendingSkillCount((prev) => prev + count);
+            }
+            break;
+          }
           case "error": {
             const errMsg = (raw.error ?? "未知错误") as string;
             buf.messages = [...buf.messages, { id: nanoid(), role: "assistant", content: `❌ 错误: ${errMsg}`, timestamp: Date.now() }];
@@ -352,8 +397,16 @@ export function useChat() {
         saveBufferToBackend(threadId, stream.buffer);
       }
     },
-    [messages, isCurrent],
+    [messages, isCurrent, refetchMemory],
   );
+
+  const dismissReviewNotice = useCallback((id: string) => {
+    setReviewNotices((prev) => prev.filter((n) => n.id !== id));
+  }, []);
+
+  const clearPendingSkillCount = useCallback(() => {
+    setPendingSkillCount(0);
+  }, []);
 
   const saveBufferToBackend = useCallback(
     (threadId: string, buffer: ThreadStream["buffer"]) => {
@@ -435,7 +488,9 @@ export function useChat() {
   return {
     messages, isStreaming, steps, todos, executionMode,
     userMemory, threadSummary,
+    reviewNotices, pendingSkillCount,
     send, disconnect, clearMessages, switchToThread, setMessages,
     deleteMemoryFact, updateMemoryFact, clearMemory,
+    dismissReviewNotice, clearPendingSkillCount,
   };
 }

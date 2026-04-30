@@ -11,8 +11,26 @@ export type SSEEventType =
   | "mode_selected"
   | "loop_warning"
   | "context_compacted"
+  | "review_complete"
+  | "skill_pending"
   | "done"
   | "error";
+
+export interface ReviewNotice {
+  id: string;
+  memoriesAdded: number;
+  skillsProposed: number;
+  passesRun?: string[];
+  receivedAt: number;
+}
+
+export interface PendingSkill {
+  name: string;
+  description: string;
+  triggers: string[];
+  execution_mode?: string;
+  path?: string;
+}
 
 export interface AgentStep {
   id: string;
