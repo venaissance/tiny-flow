@@ -9,7 +9,7 @@ load_dotenv()
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from .routers import chat, threads
+from .routers import chat, skills, threads
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +59,7 @@ def create_app() -> FastAPI:
 
     app.include_router(chat.router, prefix="/api")
     app.include_router(threads.router, prefix="/api")
+    app.include_router(skills.router, prefix="/api")
 
     @app.on_event("startup")
     async def _on_startup() -> None:
