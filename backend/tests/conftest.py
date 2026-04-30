@@ -37,6 +37,7 @@ def make_state(message="hello", **overrides):
         "last_tool_calls": [],
         "todos": [],
         "execution_mode": "",
+        "frozen_snapshot": {},
     }
     base.update(overrides)
     return base

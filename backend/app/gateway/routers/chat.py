@@ -64,6 +64,7 @@ async def chat(request: ChatRequest):
             "last_tool_calls": [],
             "todos": [],
             "execution_mode": "",
+            "frozen_snapshot": {},
         }
         config = {"configurable": {"thread_id": request.thread_id}, "recursion_limit": 50}
 

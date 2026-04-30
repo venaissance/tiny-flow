@@ -7,6 +7,10 @@ from typing import Any
 
 from langgraph.graph import END, StateGraph
 
+from core.graph.snapshot import (
+    build_memory_snapshot,
+    get_snapshot_cache,
+)
 from core.graph.state import GraphState
 from core.memory.engine import MemoryEngine, get_memory_engine
 from core.middleware.background_review import BackgroundReviewMiddleware
@@ -145,13 +149,29 @@ def build_graph(
     # ── Node wrappers (bind model + middleware) ──
 
     def _router(state: GraphState) -> dict:
-        mem = memory_engine.inject()
-        state_with_mem = {**state, "memory_context": mem}
+        # Self-evolution v1, Phase 6 — the memory snapshot is taken once
+        # per session (thread_id) and reused for every subsequent turn.
+        # This protects the LLM-side prefix cache and prevents the system
+        # prompt from drifting mid-conversation. Mid-session writes still
+        # hit disk and surface in the *next* session.
+        thread_id = (state.get("metadata") or {}).get("thread_id") or ""
+        cached = state.get("frozen_snapshot") or {}
+        if cached and cached.get("memory_prompt") is not None:
+            mem = cached.get("memory_prompt", "")
+            snap_dict = cached
+        else:
+            snap = get_snapshot_cache().get_or_build(
+                thread_id,
+                lambda: build_memory_snapshot(memory_engine),
+            )
+            mem = snap.memory_prompt
+            snap_dict = snap.to_dict()
+        state_with_mem = {**state, "memory_context": mem,
+                          "frozen_snapshot": snap_dict}
         output = router_node(state_with_mem, _model_for("router"))
-        # Propagate memory_context into the checkpointed state so downstream
-        # nodes (respond/think_respond) can read it; the router scope's
-        # state_with_mem is a local copy, not a persisted update.
-        return {**output, "memory_context": mem}
+        # Propagate memory_context + frozen_snapshot into the checkpointed
+        # state so downstream nodes read the same values.
+        return {**output, "memory_context": mem, "frozen_snapshot": snap_dict}
 
     def _respond(state: GraphState) -> dict:
         chain = _get_middleware_chain(state)
