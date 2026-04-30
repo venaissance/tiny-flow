@@ -9,6 +9,7 @@ from langgraph.graph import END, StateGraph
 
 from core.graph.state import GraphState
 from core.memory.engine import MemoryEngine, get_memory_engine
+from core.middleware.background_review import BackgroundReviewMiddleware
 from core.middleware.base import MiddlewareChain
 from core.middleware.todo import TodoMiddleware
 from core.middleware.loop_detection import LoopDetectionMiddleware
@@ -64,13 +65,29 @@ def _build_compaction_middleware() -> ContextCompactionMiddleware:
 
 
 def _build_middleware_stacks() -> dict[str, list]:
-    """Build per-mode middleware stacks. Called once at graph construction."""
+    """Build per-mode middleware stacks. Called once at graph construction.
+
+    The background-review middleware is shared across all modes so its
+    per-thread counters are coherent regardless of which execution mode
+    a turn lands in.
+    """
     compaction = _build_compaction_middleware()
+    config = _load_config()
+    review_cfg = config.get("background_review", {}) or {}
+    if review_cfg.get("enabled", True):
+        review = BackgroundReviewMiddleware(
+            memory_nudge_turns=review_cfg.get("memory_nudge_turns", 10),
+            skill_nudge_iters=review_cfg.get("skill_nudge_iters", 10),
+            review_model=review_cfg.get("review_model"),
+        )
+        review_stack = [review]
+    else:
+        review_stack = []
     return {
-        "flash": [compaction],
-        "thinking": [compaction],
-        "pro": [TodoMiddleware(), compaction, LoopDetectionMiddleware()],
-        "ultra": [TodoMiddleware(), compaction, LoopDetectionMiddleware()],
+        "flash": [compaction, *review_stack],
+        "thinking": [compaction, *review_stack],
+        "pro": [TodoMiddleware(), compaction, LoopDetectionMiddleware(), *review_stack],
+        "ultra": [TodoMiddleware(), compaction, LoopDetectionMiddleware(), *review_stack],
     }
 
 

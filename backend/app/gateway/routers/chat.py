@@ -14,6 +14,7 @@ from sse_starlette.sse import EventSourceResponse
 from core.compaction import ensure_message_ids, get_async_compactor
 from core.graph.builder import build_graph
 from core.memory.engine import get_memory_engine
+from core.middleware.review_notifications import get_review_bus
 from langchain_core.messages import HumanMessage
 
 logger = logging.getLogger(__name__)
@@ -189,6 +190,23 @@ async def chat(request: ChatRequest):
             late_evt = _current_summary_event()
             if late_evt is not None and late_evt["data"] != _last_seen:
                 yield late_evt
+
+            # Flush any background-review notifications produced during
+            # this turn (or before it but not yet delivered). These are
+            # cheap dicts produced by BackgroundReviewMiddleware.
+            for note in get_review_bus().drain(request.thread_id):
+                ntype = note.get("type", "review_complete")
+                # Surface skill_pending separately so the UI can route it
+                # to the pending-review screen.
+                if note.get("skills_proposed"):
+                    yield evt("skill_pending", {
+                        "count": note.get("skills_proposed", 0),
+                    })
+                yield evt(ntype, {
+                    "memories_added": note.get("memories_added", 0),
+                    "skills_proposed": note.get("skills_proposed", 0),
+                    "passes_run": note.get("passes_run", []),
+                })
 
             yield evt("done", {})
         except Exception as e:
