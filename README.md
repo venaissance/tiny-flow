@@ -7,7 +7,7 @@
 ![Python](https://img.shields.io/badge/Python-3.12+-3776AB?logo=python&logoColor=white)
 ![Node.js](https://img.shields.io/badge/Node.js-20+-339933?logo=node.js&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
-![Tests](https://img.shields.io/badge/Tests-302_passed-brightgreen)
+![Tests](https://img.shields.io/badge/Tests-410_passed-brightgreen)
 ![CI](https://github.com/venaissance/tiny-flow/actions/workflows/ci.yml/badge.svg)
 
 <a href="#english">English</a> | <a href="#中文">中文</a>
@@ -35,7 +35,8 @@ TinyFlow is a lightweight multi-agent orchestration engine built on LangGraph. I
 - :brain: **Memory System** -- Fact extraction, confidence scoring, time-decay merging, and context injection
 - :electric_plug: **Skill System** -- YAML frontmatter registry with keyword matching and hot-reload
 - :art: **Artifact Panel** -- Live HTML/CSS/JS preview for generated code and visualizations
-- :test_tube: **302 Tests** -- 272 backend (pytest) + 30 frontend (vitest)
+- :seedling: **Self-Evolution** -- Background review middleware learns memory + skill candidates from conversation history; user-approved skill activation via pending queue
+- :test_tube: **410 Tests** -- 377 backend (pytest) + 33 frontend (vitest)
 
 ### Preview
 
@@ -125,6 +126,15 @@ User
        Facts    Loop/TODO    YAML Plugins
        Store    Detection    (hot-reload)
 ```
+
+### Self-Evolution
+
+TinyFlow continuously learns from your conversations:
+
+- **Dual-store memory** -- `data/memory_env.json` (project conventions, tool patterns) + `data/memory_user.json` (your preferences); both injected at session start as a frozen snapshot for prefix-cache safety
+- **Background review** -- every 10 turns / 10 tool iterations, an async review agent (default `glm-4-flash`, configurable via `FLOW_REVIEW_MODEL` env) inspects the recent conversation tail and decides what to remember
+- **Skill auto-creation** -- non-trivial workflows are proposed as new skills in `skills/_pending/`; review and confirm via `GET /api/skills/pending` + `POST /api/skills/confirm`
+- **Privacy** -- `memory_user.json` is gitignored by default; never leaves your machine
 
 ### Quick Start
 
@@ -302,7 +312,8 @@ TinyFlow 是一个基于 LangGraph 的轻量级多智能体编排引擎。它将
 - :brain: **记忆系统** -- 事实提取 → 置信度评分 → 时间衰减合并 → 上下文注入
 - :electric_plug: **技能系统** -- YAML frontmatter 注册，关键词匹配，文件变更热重载
 - :art: **产物面板** -- 生成的 HTML/CSS/JS 代码实时预览
-- :test_tube: **302 个测试** -- 272 后端（pytest）+ 30 前端（vitest）
+- :seedling: **自我进化** -- 后台审查中间件从对话历史中提炼记忆与技能候选；技能候选进入待审队列，需用户批准才激活
+- :test_tube: **410 个测试** -- 377 后端（pytest）+ 33 前端（vitest）
 
 ### 模式预览
 
@@ -391,6 +402,15 @@ TinyFlow 可生成高质量产物——从交互式幻灯片到深度研究报�
        事实存储   循环/TODO    YAML 插件
                  检测        (热重载)
 ```
+
+### 自我进化
+
+TinyFlow 在每次对话中持续学习：
+
+- **双存储记忆** -- `data/memory_env.json`（项目约定、工具使用模式）+ `data/memory_user.json`（用户偏好）；两者在 session 开始时冻结为快照注入，保护 prefix cache
+- **后台审查** -- 每 10 轮对话或 10 次工具迭代，异步审查 agent（默认 `glm-4-flash`，可通过 `FLOW_REVIEW_MODEL` 环境变量配置）检视近期对话尾部，决定记什么
+- **技能自动创建** -- 非平凡工作流被提炼为新技能候选，落入 `skills/_pending/`；通过 `GET /api/skills/pending` + `POST /api/skills/confirm` 审查并确认激活
+- **隐私** -- `memory_user.json` 默认 gitignore，不会离开本机
 
 ### 快速开始
 
