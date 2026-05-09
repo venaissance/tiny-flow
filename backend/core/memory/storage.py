@@ -8,6 +8,7 @@ inspection, gitignore rules and sync surfaces independent.
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -69,9 +70,28 @@ class MemoryStorage:
             return {"version": "1.0", "facts": []}
 
     def _write(self, data: dict):
-        tmp = self.file_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-        tmp.rename(self.file_path)
+        # Use a per-call unique tmp filename so two concurrent writers
+        # can't collide on the same path (H3). The internal Lock keeps
+        # writers within one process serialised, but background-review
+        # tasks share a process-wide store, and even a single-thread
+        # caller can race itself when an exception leaves a stale .tmp
+        # behind. ``os.replace`` is atomic on POSIX so the swap is safe
+        # once the new file is fully written.
+        tmp = self.file_path.with_suffix(f".{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+        try:
+            tmp.write_text(
+                json.dumps(data, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            os.replace(tmp, self.file_path)
+        except Exception:
+            # Best-effort cleanup of the tmp file if anything goes wrong
+            # so we don't leave junk behind.
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            raise
 
     def get_facts(self, include_replaced: bool = False) -> list[Fact]:
         with self._lock:
