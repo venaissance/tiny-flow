@@ -63,6 +63,47 @@ class TestSnapshotCache:
         assert a is b
 
 
+# ---------------------------------------------------------------------------
+# H6 — LRU bound + module-level clear_snapshot helper
+# ---------------------------------------------------------------------------
+
+
+class TestLRUEviction:
+    def test_evicts_least_recently_used_when_over_capacity(self):
+        cache = SnapshotCache(maxsize=3)
+        for tid in ("a", "b", "c"):
+            cache.get_or_build(tid, lambda t=tid: _make_snapshot(t))
+        # Touch "a" so it becomes most recent; "b" is now LRU.
+        cache.get_or_build("a", lambda: _make_snapshot("a"))
+        # Insert a fourth — "b" should be evicted, not "a".
+        cache.get_or_build("d", lambda: _make_snapshot("d"))
+        assert cache.peek("b") is None
+        assert cache.peek("a") is not None
+        assert cache.peek("c") is not None
+        assert cache.peek("d") is not None
+        assert len(cache) == 3
+
+    def test_maxsize_must_be_positive(self):
+        import pytest
+        with pytest.raises(ValueError):
+            SnapshotCache(maxsize=0)
+
+    def test_default_capacity_bounded(self):
+        from core.graph.snapshot import DEFAULT_SNAPSHOT_CACHE_SIZE
+        cache = SnapshotCache()
+        for i in range(DEFAULT_SNAPSHOT_CACHE_SIZE + 50):
+            cache.get_or_build(f"thread-{i}", lambda i=i: _make_snapshot(f"p{i}"))
+        assert len(cache) == DEFAULT_SNAPSHOT_CACHE_SIZE
+
+    def test_module_clear_snapshot_helper(self):
+        from core.graph.snapshot import clear_snapshot as module_clear
+        cache = get_snapshot_cache()
+        cache.get_or_build("clear-me", lambda: _make_snapshot("X"))
+        assert cache.peek("clear-me") is not None
+        module_clear("clear-me")
+        assert cache.peek("clear-me") is None
+
+
 class TestBuildSnapshot:
     def test_uses_engine_inject(self, tmp_path):
         engine = MemoryEngine(storage_path=tmp_path, min_confidence=0.5)
