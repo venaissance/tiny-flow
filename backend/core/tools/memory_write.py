@@ -12,7 +12,18 @@ import logging
 
 from langchain_core.tools import tool
 
+# Reuse the exact same dangerous-pattern table as skill_create so a
+# poisoned transcript can't write its payload to memory and have the
+# next session's system prompt happily inject it. C2 hardening.
+from core.tools.skill_create import DANGEROUS_PATTERNS, _scan_dangerous
+
 logger = logging.getLogger(__name__)
+
+
+# A memory fact is a short prose statement. Anything significantly longer
+# is either junk (whole conversation transcripts being dumped in) or a
+# prompt-injection attempt — refuse early.
+_MAX_CONTENT_CHARS = 500
 
 
 @tool("memory_write", parse_docstring=True)
@@ -21,7 +32,9 @@ def memory_write(perspective: str, content: str, category: str = "") -> str:
 
     Use this only for facts worth remembering across sessions: tool
     behaviours, project conventions, user preferences, communication
-    style, etc. Do not use for transient debugging info.
+    style, etc. Do not use for transient debugging info. Content must be
+    a short prose statement (<= 500 chars) free of shell snippets or
+    obvious injection patterns.
 
     Args:
         perspective: Either "env" (agent's view of tools/project) or
@@ -42,6 +55,28 @@ def memory_write(perspective: str, content: str, category: str = "") -> str:
             "status": "rejected",
             "error": "content must not be empty",
         }, ensure_ascii=False)
+    content = content.strip()
+
+    # Length cap — long "memories" are almost always junk transcripts
+    # being dumped through the tool, and they bloat the system prompt
+    # at the same time as expanding the injection surface.
+    if len(content) > _MAX_CONTENT_CHARS:
+        return json.dumps({
+            "status": "rejected",
+            "error": f"content too long ({len(content)} > {_MAX_CONTENT_CHARS} chars)",
+        }, ensure_ascii=False)
+
+    # Apply the same security scan as skill_create. The set of patterns
+    # is intentionally shared (DANGEROUS_PATTERNS) so we can't drift —
+    # adding a new pattern in one place protects both surfaces.
+    danger = _scan_dangerous(content) or _scan_dangerous(category or "")
+    if danger:
+        logger.warning("memory_write refused %s/%s due to %s",
+                       perspective, category or "-", danger)
+        return json.dumps({
+            "status": "refused",
+            "error": f"security: pattern '{danger}' is not allowed in memory facts",
+        }, ensure_ascii=False)
 
     # Late import to avoid a hard dependency at module load time (the tool
     # is collected by langchain even when the engine isn't initialised).
@@ -51,7 +86,7 @@ def memory_write(perspective: str, content: str, category: str = "") -> str:
         engine = get_memory_engine()
         fact = engine.write_fact(
             perspective=perspective,
-            content=content.strip(),
+            content=content,
             category=category.strip() or None,
             source_thread="background_review",
             confidence=0.7,
@@ -67,3 +102,8 @@ def memory_write(perspective: str, content: str, category: str = "") -> str:
         "category": fact.category,
         "preview": preview,
     }, ensure_ascii=False)
+
+
+# Re-export so callers can introspect the shared pattern set without
+# importing skill_create directly.
+__all__ = ["memory_write", "DANGEROUS_PATTERNS"]
