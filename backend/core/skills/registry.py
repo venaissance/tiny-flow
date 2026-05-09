@@ -84,6 +84,14 @@ def scan_skills(dirs: list[str | Path]) -> list[Skill]:
         for skill_dir in sorted(d.iterdir()):
             if not skill_dir.is_dir():
                 continue
+            # H4: explicit isolation for ``_pending`` and any other
+            # underscore-prefixed staging directory. The previous
+            # implementation only escaped the cache because pending
+            # entries happened to lack a SKILL.md at the top level —
+            # any future change that walks recursively would silently
+            # promote unconfirmed skills into the active set.
+            if skill_dir.name.startswith("_") or skill_dir.name.startswith("."):
+                continue
             skill_md = skill_dir / "SKILL.md"
             if skill_md.exists():
                 skill = _load_skill(skill_md)

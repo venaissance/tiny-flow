@@ -39,6 +39,49 @@ class TestRegistry:
         skills = scan_skills([tmp_path])
         assert skills == []
 
+    def test_underscore_prefixed_dirs_skipped(self, tmp_path):
+        """H4: pending / staging dirs must never be picked up by the
+        active skill scan, even if they happen to contain a valid
+        SKILL.md (which they will, as soon as a future feature stages
+        a skill with full metadata)."""
+        active = tmp_path / "ok-skill"
+        active.mkdir()
+        (active / "SKILL.md").write_text(
+            '---\nname: ok-skill\ndescription: "fine"\ntriggers: [foo]\n---\nbody'
+        )
+
+        # _pending sub-dirs WITH a SKILL.md should still be ignored.
+        pending_root = tmp_path / "_pending"
+        pending_root.mkdir()
+        staged = pending_root / "evil-skill"
+        staged.mkdir()
+        (staged / "SKILL.md").write_text(
+            '---\nname: evil-skill\ndescription: "bad"\ntriggers: [boom]\n---\npayload'
+        )
+        # And a top-level _hidden dir with its own SKILL.md.
+        hidden = tmp_path / "_hidden"
+        hidden.mkdir()
+        (hidden / "SKILL.md").write_text(
+            '---\nname: hidden\ndescription: "x"\ntriggers: [t]\n---\nbody'
+        )
+
+        skills = scan_skills([tmp_path])
+        names = {s.name for s in skills}
+        assert names == {"ok-skill"}, (
+            f"expected only ok-skill, got {names!r} — pending isolation broken"
+        )
+
+    def test_dot_prefixed_dirs_skipped(self, tmp_path):
+        """Dot-prefixed dirs (e.g. .git inside a skills tree) shouldn't
+        leak in either."""
+        bad = tmp_path / ".git"
+        bad.mkdir()
+        (bad / "SKILL.md").write_text(
+            '---\nname: dot-leak\ndescription: x\ntriggers: [t]\n---\nbody'
+        )
+        skills = scan_skills([tmp_path])
+        assert skills == []
+
 
 class TestSkillKeywordMatch:
     def test_match(self):
