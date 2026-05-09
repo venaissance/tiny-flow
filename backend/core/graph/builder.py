@@ -7,8 +7,13 @@ from typing import Any
 
 from langgraph.graph import END, StateGraph
 
+from core.graph.snapshot import (
+    build_memory_snapshot,
+    get_snapshot_cache,
+)
 from core.graph.state import GraphState
 from core.memory.engine import MemoryEngine, get_memory_engine
+from core.middleware.background_review import BackgroundReviewMiddleware
 from core.middleware.base import MiddlewareChain
 from core.middleware.todo import TodoMiddleware
 from core.middleware.loop_detection import LoopDetectionMiddleware
@@ -64,13 +69,29 @@ def _build_compaction_middleware() -> ContextCompactionMiddleware:
 
 
 def _build_middleware_stacks() -> dict[str, list]:
-    """Build per-mode middleware stacks. Called once at graph construction."""
+    """Build per-mode middleware stacks. Called once at graph construction.
+
+    The background-review middleware is shared across all modes so its
+    per-thread counters are coherent regardless of which execution mode
+    a turn lands in.
+    """
     compaction = _build_compaction_middleware()
+    config = _load_config()
+    review_cfg = config.get("background_review", {}) or {}
+    if review_cfg.get("enabled", True):
+        review = BackgroundReviewMiddleware(
+            memory_nudge_turns=review_cfg.get("memory_nudge_turns", 10),
+            skill_nudge_iters=review_cfg.get("skill_nudge_iters", 10),
+            review_model=review_cfg.get("review_model"),
+        )
+        review_stack = [review]
+    else:
+        review_stack = []
     return {
-        "flash": [compaction],
-        "thinking": [compaction],
-        "pro": [TodoMiddleware(), compaction, LoopDetectionMiddleware()],
-        "ultra": [TodoMiddleware(), compaction, LoopDetectionMiddleware()],
+        "flash": [compaction, *review_stack],
+        "thinking": [compaction, *review_stack],
+        "pro": [TodoMiddleware(), compaction, LoopDetectionMiddleware(), *review_stack],
+        "ultra": [TodoMiddleware(), compaction, LoopDetectionMiddleware(), *review_stack],
     }
 
 
@@ -128,13 +149,29 @@ def build_graph(
     # ── Node wrappers (bind model + middleware) ──
 
     def _router(state: GraphState) -> dict:
-        mem = memory_engine.inject()
-        state_with_mem = {**state, "memory_context": mem}
+        # Self-evolution v1, Phase 6 — the memory snapshot is taken once
+        # per session (thread_id) and reused for every subsequent turn.
+        # This protects the LLM-side prefix cache and prevents the system
+        # prompt from drifting mid-conversation. Mid-session writes still
+        # hit disk and surface in the *next* session.
+        thread_id = (state.get("metadata") or {}).get("thread_id") or ""
+        cached = state.get("frozen_snapshot") or {}
+        if cached and cached.get("memory_prompt") is not None:
+            mem = cached.get("memory_prompt", "")
+            snap_dict = cached
+        else:
+            snap = get_snapshot_cache().get_or_build(
+                thread_id,
+                lambda: build_memory_snapshot(memory_engine),
+            )
+            mem = snap.memory_prompt
+            snap_dict = snap.to_dict()
+        state_with_mem = {**state, "memory_context": mem,
+                          "frozen_snapshot": snap_dict}
         output = router_node(state_with_mem, _model_for("router"))
-        # Propagate memory_context into the checkpointed state so downstream
-        # nodes (respond/think_respond) can read it; the router scope's
-        # state_with_mem is a local copy, not a persisted update.
-        return {**output, "memory_context": mem}
+        # Propagate memory_context + frozen_snapshot into the checkpointed
+        # state so downstream nodes read the same values.
+        return {**output, "memory_context": mem, "frozen_snapshot": snap_dict}
 
     def _respond(state: GraphState) -> dict:
         chain = _get_middleware_chain(state)

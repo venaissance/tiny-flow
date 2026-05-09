@@ -9,7 +9,14 @@ frontend/.env.local
 docs/private/
 
 # ── Runtime data ──
+# Includes memory_env.json (agent's view), memory_user.json (user
+# profile), threads, compaction snapshots and other per-install state.
+# memory_user.json never leaves the local machine — see SECURITY.md.
 backend/data/
+# Belt-and-braces: even if data/ is ever un-ignored, never commit user
+# memory or pending skill proposals.
+backend/data/memory_user.json
+backend/skills/_pending/
 
 # ── Python ──
 __pycache__/

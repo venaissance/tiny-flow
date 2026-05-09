@@ -28,6 +28,11 @@ executor:
 
 memory:
   token_budget: 500
+  # Self-evolution v1: facts are split into two perspectives, each with
+  # its own injection budget. env: agent's view (tools, project, errors).
+  # user: human profile (preferences, style, expectations).
+  env_token_budget: 300
+  user_token_budget: 200
   decay_days: 30
   decay_factor: 0.8
   # Scorer gives first-mention facts 0.3-0.57 confidence (depends on length +
@@ -37,6 +42,16 @@ memory:
   min_confidence: 0.3
   max_facts: 50
   extraction_model: "glm-4-flash"
+
+# Self-evolution v1: background-review middleware periodically inspects
+# the recent conversation tail and decides whether to persist memory or
+# propose new pending skills. Reviews run asynchronously so they never
+# block user-visible responses. Disable by setting enabled: false.
+background_review:
+  enabled: true
+  memory_nudge_turns: 10        # respond/think_respond visits before a memory pass
+  skill_nudge_iters: 10         # execute/dispatch visits before a skill pass
+  review_model: "glm-4-flash"   # cheap model — runs on the side
 
 skills:
   dirs:

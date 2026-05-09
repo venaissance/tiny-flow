@@ -13,7 +13,9 @@ from sse_starlette.sse import EventSourceResponse
 
 from core.compaction import ensure_message_ids, get_async_compactor
 from core.graph.builder import build_graph
+from core.graph.snapshot import clear_snapshot as clear_thread_snapshot
 from core.memory.engine import get_memory_engine
+from core.middleware.review_notifications import get_review_bus
 from langchain_core.messages import HumanMessage
 
 logger = logging.getLogger(__name__)
@@ -63,6 +65,7 @@ async def chat(request: ChatRequest):
             "last_tool_calls": [],
             "todos": [],
             "execution_mode": "",
+            "frozen_snapshot": {},
         }
         config = {"configurable": {"thread_id": request.thread_id}, "recursion_limit": 50}
 
@@ -190,6 +193,23 @@ async def chat(request: ChatRequest):
             if late_evt is not None and late_evt["data"] != _last_seen:
                 yield late_evt
 
+            # Flush any background-review notifications produced during
+            # this turn (or before it but not yet delivered). These are
+            # cheap dicts produced by BackgroundReviewMiddleware.
+            for note in get_review_bus().drain(request.thread_id):
+                ntype = note.get("type", "review_complete")
+                # Surface skill_pending separately so the UI can route it
+                # to the pending-review screen.
+                if note.get("skills_proposed"):
+                    yield evt("skill_pending", {
+                        "count": note.get("skills_proposed", 0),
+                    })
+                yield evt(ntype, {
+                    "memories_added": note.get("memories_added", 0),
+                    "skills_proposed": note.get("skills_proposed", 0),
+                    "passes_run": note.get("passes_run", []),
+                })
+
             yield evt("done", {})
         except Exception as e:
             logger.exception(f"Chat stream error: {e}")
@@ -206,6 +226,14 @@ async def chat(request: ChatRequest):
                 get_memory_engine().schedule_extraction(request.thread_id, graph, config)
             except Exception as e:  # noqa: BLE001
                 logger.warning("MemoryEngine schedule failed: %s", e)
+            # H6: drop the per-thread frozen snapshot so the LRU cache
+            # doesn't keep growing across sessions and so the *next*
+            # turn on this thread sees the freshly persisted memory
+            # without waiting for an LRU eviction to clear the entry.
+            try:
+                clear_thread_snapshot(request.thread_id)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("snapshot clear failed: %s", e)
 
     return EventSourceResponse(event_stream())
 

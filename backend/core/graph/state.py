@@ -22,3 +22,4 @@ class GraphState(TypedDict):
     last_tool_calls: list[dict]                # tool calls from last execute round
     todos: list                                # list of TodoItem (execution plan)
     execution_mode: str                        # "flash" | "thinking" | "pro" | "ultra"
+    frozen_snapshot: dict                      # immutable memory/skills snapshot taken at session start
