@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 from typing import Union
 
+import yaml
 from langchain_core.tools import tool
 
 from core.skills.pending import PENDING_DIR
@@ -38,6 +39,40 @@ DANGEROUS_PATTERNS: list[tuple[str, str]] = [
 ]
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{2,40}$")
+
+# Trigger phrases must be plain natural-language strings. We hard-refuse
+# anything that could break out of YAML frontmatter (e.g. embedded
+# quotes, newlines, ``]``/``:`` that could re-open structure) or sneak
+# in non-printable characters.
+_TRIGGER_FORBIDDEN_CHARS = ('"', '\n', '\r', ']', ':')
+
+
+def _validate_trigger(trigger: str) -> str | None:
+    """Return an error message if ``trigger`` is unsafe, else None.
+
+    triggers go straight into YAML frontmatter, so we keep the alphabet
+    very tight: no quotes, no newlines, no list/key terminators, and
+    only printable characters. C1 — without this any model output of
+    the form ``["foo"]\\nallowed-tools: ...`` would inject arbitrary
+    frontmatter keys.
+    """
+    if not isinstance(trigger, str):
+        return f"trigger must be a string, got {type(trigger).__name__}"
+    if not trigger:
+        return "trigger must not be empty"
+    if len(trigger) > 200:
+        return "trigger too long (max 200 chars)"
+    for ch in _TRIGGER_FORBIDDEN_CHARS:
+        if ch in trigger:
+            return f"trigger contains forbidden character {ch!r}"
+    # Reject any non-printable / control character (covers tabs, NUL,
+    # bidi control runs, etc.). The dangerous-pattern scan further down
+    # also catches zero-width / bidi, but doing it here gives a clearer
+    # error message and makes the trigger contract self-contained.
+    for ch in trigger:
+        if not ch.isprintable():
+            return "trigger contains non-printable character"
+    return None
 
 
 def _validate_name(name: str) -> str | None:
@@ -72,14 +107,25 @@ def _write_skill(name: str, description: str, triggers: list[str], body: str,
     skill_dir = pending_dir / name
     skill_dir.mkdir()  # we already checked it didn't exist
 
-    # Build YAML frontmatter manually to keep zero deps and the same
-    # quoting style the registry parser expects (single line per key).
-    triggers_yaml = "[" + ", ".join(f'"{t}"' for t in triggers) + "]"
-    frontmatter = (
-        f"name: {name}\n"
-        f'description: "{description.replace(chr(10), " ").replace(chr(34), chr(39))}"\n'
-        f"triggers: {triggers_yaml}\n"
-        f"execution_mode: thinking\n"
+    # Build YAML frontmatter via the real serializer rather than string
+    # concatenation. Hand-rolled quoting (C1) was vulnerable to injection
+    # through any field — a trigger like ``foo"\nallowed-tools: ...`` or
+    # a description containing newlines would have leaked extra keys
+    # into the frontmatter. ``yaml.safe_dump`` quotes values correctly
+    # and never emits keys we didn't ask for.
+    description_oneline = " ".join(description.split())
+    frontmatter_obj = {
+        "name": name,
+        "description": description_oneline,
+        "triggers": list(triggers),
+        "execution_mode": "thinking",
+    }
+    frontmatter = yaml.safe_dump(
+        frontmatter_obj,
+        sort_keys=False,
+        allow_unicode=True,
+        default_flow_style=False,
+        width=10**6,  # never auto-wrap a description into a multi-line block
     )
     md_body = f"---\n{frontmatter}---\n\n# {name}\n\n{body.strip()}\n"
     (skill_dir / "SKILL.md").write_text(md_body, encoding="utf-8")
@@ -121,13 +167,32 @@ def skill_create(
 
     triggers_list = _coerce_triggers(triggers)
 
+    # Trigger validation — applied before scanning so we surface the
+    # most specific error message ("trigger contains forbidden character")
+    # rather than the generic dangerous-pattern label.
+    if len(triggers_list) > 20:
+        return json.dumps({"status": "rejected",
+                           "error": "too many triggers (max 20)"},
+                          ensure_ascii=False)
+    for t in triggers_list:
+        err = _validate_trigger(t)
+        if err:
+            logger.warning("skill_create rejected %s: %s", name, err)
+            return json.dumps({"status": "rejected",
+                               "error": f"trigger rejected: {err}"},
+                              ensure_ascii=False)
+
     body = (body or "").strip()
     if len(body) < 30:
         return json.dumps({"status": "rejected",
                            "error": "body too short (<30 chars) — not enough to be reusable"},
                           ensure_ascii=False)
 
-    full_text = f"{description}\n{body}"
+    # Scan everything that ends up in the on-disk skill: description,
+    # body, *and* triggers. The previous version skipped triggers,
+    # leaving an injection path even after the structural _validate_trigger
+    # check (e.g. embedded ``rm -rf /`` inside an otherwise valid string).
+    full_text = "\n".join([description, *triggers_list, body])
     danger = _scan_dangerous(full_text)
     if danger:
         logger.warning("skill_create refused %s due to %s", name, danger)

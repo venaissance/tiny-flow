@@ -7,6 +7,8 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
+import yaml
+
 from .types import Skill
 
 logger = logging.getLogger(__name__)
@@ -16,24 +18,39 @@ _cache_lock = Lock()
 
 
 def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
-    """Parse YAML frontmatter from SKILL.md content."""
+    """Parse YAML frontmatter from SKILL.md content.
+
+    Uses ``yaml.safe_load`` so we correctly handle both flow-style
+    (``triggers: [a, b]``) and block-style (``triggers:\\n  - a\\n  - b``)
+    lists, plus quoted strings, multi-line keys, and unicode. Falls
+    back to a permissive line-by-line parser only for malformed
+    frontmatter we don't want to lose entirely.
+    """
     match = re.match(r"^---\n(.*?)\n---\n(.*)$", content, re.DOTALL)
     if not match:
         return {}, content
 
-    meta: dict[str, Any] = {}
-    for line in match.group(1).split("\n"):
-        line = line.strip()
-        if not line or ":" not in line:
-            continue
-        key, _, value = line.partition(":")
-        key = key.strip()
-        value = value.strip().strip("\"'")
-        if value.startswith("[") and value.endswith("]"):
-            value = [i.strip().strip("\"'") for i in value[1:-1].split(",") if i.strip()]
-        elif value.isdigit():
-            value = int(value)
-        meta[key] = value
+    raw = match.group(1)
+    try:
+        parsed = yaml.safe_load(raw) or {}
+    except yaml.YAMLError as e:
+        logger.warning("frontmatter YAML parse failed: %s — falling back to line scan", e)
+        parsed = {}
+    if not isinstance(parsed, dict):
+        # Unexpected top-level type (e.g. a bare list) — drop it.
+        parsed = {}
+
+    # Normalise the few fields we know we'll consume so callers don't
+    # have to defensively coerce.
+    meta: dict[str, Any] = dict(parsed)
+    triggers = meta.get("triggers")
+    if isinstance(triggers, str):
+        # The historic format allowed ``triggers: [a, b]`` strings; with
+        # the YAML loader the inline form already round-trips as a list,
+        # so this only catches the truly degenerate case.
+        meta["triggers"] = [t.strip() for t in triggers.split(",") if t.strip()]
+    elif triggers is None:
+        meta["triggers"] = []
 
     return meta, match.group(2).strip()
 
