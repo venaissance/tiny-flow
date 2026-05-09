@@ -9,10 +9,13 @@ Design notes
 ------------
 * The review agent runs in a fire-and-forget ``asyncio.create_task`` so
   the user-visible response is never blocked.
-* Recursion guard: the review graph is a tiny ``create_react_agent`` that
-  uses two safe tools (``memory_write`` and ``skill_create``). It never
-  re-enters the main graph, so there is no chance of an infinite review
-  loop.
+* Recursion guard (H7): we tag the review's metadata with
+  ``source="background_review"`` and short-circuit ``_maybe_review`` if
+  a review is already in flight on this state, so a future change that
+  reuses graph nodes inside the review path can't cause re-entry.
+* Concurrency cap (H5): a process-wide ``asyncio.Semaphore`` bounds the
+  number of concurrent review LLM calls so a flurry of nudges across
+  many threads can't fan-out into N simultaneous GLM requests.
 * Notifications about review outcome (memories added, skills proposed)
   are posted to a per-thread bus so the SSE stream can flush them at
   end-of-turn.
@@ -41,6 +44,20 @@ logger = logging.getLogger(__name__)
 DEFAULT_MEMORY_NUDGE_TURNS = 10
 DEFAULT_SKILL_NUDGE_ITERS = 10
 DEFAULT_SNAPSHOT_TAIL = 20
+
+# H5: process-wide concurrency cap on review LLM calls. Kept lazy so we
+# bind to whatever event loop is running when the first review fires —
+# binding to a loop at import time hangs in test setups that build
+# multiple loops.
+_REVIEW_CONCURRENCY = int(os.getenv("FLOW_REVIEW_CONCURRENCY", "2"))
+_review_sem: asyncio.Semaphore | None = None
+
+
+def _get_review_semaphore() -> asyncio.Semaphore:
+    global _review_sem
+    if _review_sem is None:
+        _review_sem = asyncio.Semaphore(_REVIEW_CONCURRENCY)
+    return _review_sem
 
 
 class BackgroundReviewMiddleware(Middleware):
@@ -88,7 +105,17 @@ class BackgroundReviewMiddleware(Middleware):
         return self._counters.setdefault(thread_id, {"turns": 0, "iters": 0})
 
     def _maybe_review(self, state: dict, node_name: str) -> None:
-        thread_id = (state.get("metadata") or {}).get("thread_id") or ""
+        metadata = state.get("metadata") or {}
+
+        # H7: explicit recursion guard. If we're already executing as a
+        # background-review pass, never schedule another one — even if a
+        # future refactor reuses node names like ``respond`` inside the
+        # review graph. The guard is also tagged on the per-state flag
+        # so a single state object can't double-trigger across nodes.
+        if metadata.get("source") == "background_review" or state.get("_in_review"):
+            return
+
+        thread_id = metadata.get("thread_id") or ""
         c = self._counters_for(thread_id)
 
         if node_name in ("respond", "think_respond", "reflector"):
@@ -162,7 +189,11 @@ class BackgroundReviewMiddleware(Middleware):
 
     async def _run_review(self, *, snapshot, review_memory: bool,
                           review_skills: bool, metadata: dict) -> None:
-        """Build the tiny review graph and run the configured passes."""
+        """Build the tiny review graph and run the configured passes.
+
+        Wrapped in a process-wide semaphore (H5) so a fan-out of
+        per-thread nudges can't cause N simultaneous LLM calls.
+        """
         # Late imports keep module-load cheap and avoid dragging the LLM
         # client into unit tests that mock _spawner.
         from core.models.factory import create_chat_model
@@ -175,46 +206,47 @@ class BackgroundReviewMiddleware(Middleware):
             logger.warning("create_react_agent import failed: %s", e)
             return
 
-        try:
-            llm = create_chat_model(name=self.review_model)
-        except Exception as e:  # noqa: BLE001
-            logger.warning("review model init failed: %s", e)
-            return
-
-        tools = []
-        passes: list[tuple[str, str]] = []
-        if review_memory:
-            tools.append(memory_write)
-            passes.append(("memory", MEMORY_REVIEW_PROMPT))
-        if review_skills:
-            tools.append(skill_create)
-            passes.append(("skill", SKILL_REVIEW_PROMPT))
-
-        if not passes:
-            return
-
-        agent = create_react_agent(llm, tools=tools)
-        transcript = format_snapshot(snapshot, max_messages=self.snapshot_tail)
-
-        outcome = {"memories_added": 0, "skills_proposed": 0,
-                   "passes_run": [name for name, _ in passes]}
-        for label, prompt in passes:
+        async with _get_review_semaphore():
             try:
-                result = await agent.ainvoke({
-                    "messages": [
-                        {"role": "system", "content": prompt},
-                        {"role": "user", "content": transcript},
-                    ]
-                })
-                outcome.update(self._tally(result, label))
+                llm = create_chat_model(name=self.review_model)
             except Exception as e:  # noqa: BLE001
-                logger.warning("[review-agent] %s pass failed: %s", label, e)
+                logger.warning("review model init failed: %s", e)
+                return
 
-        thread_id = metadata.get("thread_id") or ""
-        get_review_bus().publish(thread_id, {
-            "type": "review_complete",
-            **outcome,
-        })
+            tools = []
+            passes: list[tuple[str, str]] = []
+            if review_memory:
+                tools.append(memory_write)
+                passes.append(("memory", MEMORY_REVIEW_PROMPT))
+            if review_skills:
+                tools.append(skill_create)
+                passes.append(("skill", SKILL_REVIEW_PROMPT))
+
+            if not passes:
+                return
+
+            agent = create_react_agent(llm, tools=tools)
+            transcript = format_snapshot(snapshot, max_messages=self.snapshot_tail)
+
+            outcome = {"memories_added": 0, "skills_proposed": 0,
+                       "passes_run": [name for name, _ in passes]}
+            for label, prompt in passes:
+                try:
+                    result = await agent.ainvoke({
+                        "messages": [
+                            {"role": "system", "content": prompt},
+                            {"role": "user", "content": transcript},
+                        ]
+                    })
+                    outcome.update(self._tally(result, label))
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("[review-agent] %s pass failed: %s", label, e)
+
+            thread_id = metadata.get("thread_id") or ""
+            get_review_bus().publish(thread_id, {
+                "type": "review_complete",
+                **outcome,
+            })
 
     @staticmethod
     def _tally(agent_result: Any, label: str) -> dict[str, int]:

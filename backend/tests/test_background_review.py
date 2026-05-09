@@ -237,3 +237,100 @@ class TestSpawnSmoke:
                          metadata={"thread_id": "smoke"})
         # Yield once so the inner task can complete.
         await asyncio.sleep(0)
+
+
+# ---------------------------------------------------------------------------
+# H5 — concurrency cap on review LLM calls
+# ---------------------------------------------------------------------------
+
+
+class TestReviewConcurrencyCap:
+    @pytest.mark.asyncio
+    async def test_semaphore_caps_concurrent_runs(self, monkeypatch):
+        """Five concurrent _run_review calls should never have more than
+        FLOW_REVIEW_CONCURRENCY (default 2) bodies executing at once."""
+        # Reset the lazy semaphore so we bind to this test's loop with
+        # a known limit.
+        from core.middleware import background_review as br
+
+        monkeypatch.setattr(br, "_review_sem", None)
+        monkeypatch.setattr(br, "_REVIEW_CONCURRENCY", 2)
+
+        active = 0
+        peak = 0
+        lock = asyncio.Lock()
+
+        async def fake_ainvoke(*_a, **_kw):
+            nonlocal active, peak
+            async with lock:
+                active += 1
+                peak = max(peak, active)
+            await asyncio.sleep(0.05)
+            async with lock:
+                active -= 1
+            return {"messages": []}
+
+        # Build a real middleware but stub out the LLM/agent path. We
+        # patch create_react_agent and create_chat_model so _run_review
+        # exercises the real semaphore-wrapping body.
+        class _StubAgent:
+            ainvoke = staticmethod(fake_ainvoke)
+
+        class _StubLLM:
+            pass
+
+        from core.models import factory as factory_mod
+        monkeypatch.setattr(factory_mod, "create_chat_model",
+                            lambda **_kw: _StubLLM())
+        try:
+            from langgraph import prebuilt as lg_prebuilt
+            monkeypatch.setattr(lg_prebuilt, "create_react_agent",
+                                lambda *_a, **_kw: _StubAgent())
+        except ImportError:
+            pytest.skip("langgraph.prebuilt not installed")
+
+        mw = BackgroundReviewMiddleware()
+        snapshot = [HumanMessage(content="hi")]
+        await asyncio.gather(*[
+            mw._run_review(
+                snapshot=snapshot,
+                review_memory=True,
+                review_skills=False,
+                metadata={"thread_id": f"t{i}"},
+            )
+            for i in range(5)
+        ])
+        assert peak <= 2, f"semaphore breached: peak concurrency was {peak}"
+
+
+# ---------------------------------------------------------------------------
+# H7 — explicit recursion guard
+# ---------------------------------------------------------------------------
+
+
+class TestRecursionGuard:
+    def test_review_metadata_short_circuits(self):
+        """If the metadata is tagged source=background_review, the
+        middleware must not bump counters or schedule a new review."""
+        spawner = _RecordingSpawner()
+        mw = BackgroundReviewMiddleware(memory_nudge_turns=1, skill_nudge_iters=1,
+                                        spawner=spawner)
+        state = {
+            "messages": [HumanMessage(content="hi")],
+            "metadata": {"thread_id": "t", "source": "background_review"},
+        }
+        for _ in range(5):
+            mw.after_node(state, "respond", {})
+        assert spawner.calls == []
+
+    def test_in_review_state_flag_short_circuits(self):
+        spawner = _RecordingSpawner()
+        mw = BackgroundReviewMiddleware(memory_nudge_turns=1, skill_nudge_iters=1,
+                                        spawner=spawner)
+        state = {
+            "messages": [HumanMessage(content="hi")],
+            "metadata": {"thread_id": "t"},
+            "_in_review": True,
+        }
+        mw.after_node(state, "respond", {})
+        assert spawner.calls == []
